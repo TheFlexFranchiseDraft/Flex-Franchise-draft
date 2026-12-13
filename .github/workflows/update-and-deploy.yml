@@ -1,0 +1,67 @@
+name: Update data and publish site
+
+on:
+  schedule:
+    - cron: '17 13 * * 2'   # Tuesdays 13:17 UTC (8:17 a.m. Eastern in winter), after Monday night's game
+  workflow_dispatch:         # "Run workflow" button in the Actions tab
+  push:
+    branches: [main]         # any change you upload gets published
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        if: github.event_name != 'push'
+        with:
+          python-version: '3.12'
+
+      - name: Refresh NFL data, players, staff and rankings
+        if: github.event_name != 'push'
+        run: |
+          pip install pandas numpy
+          python tools/update_all.py
+
+      - name: Save the refreshed data to the repository
+        if: github.event_name != 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html data/personnel.json
+          if git diff --cached --quiet; then
+            echo "No changes this week."
+          else
+            git commit -m "Weekly data refresh $(date -u +%Y-%m-%d)"
+            git push
+          fi
+
+      - name: Collect the site files
+        run: |
+          mkdir -p _site
+          cp index.html _site/index.html
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,162 @@
+rules_version = '2';
+
+// Flex Franchise Draft — Firestore security rules (prototype for invite-only leagues).
+// These block the common ways a manager could interfere with a league from outside the app:
+// reading leagues they aren't in, joining without the invite code, picking out of turn,
+// taking someone already drafted, voting twice, voting for themselves, or reading ballots early.
+// They do NOT re-check full roster legality or trade fairness; the app does that.
+// Before opening the game to the public, move draft and trade validation to Cloud Functions.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function leaguePath(lid) { return /databases/$(database)/documents/leagues/$(lid); }
+    function lg(lid) { return get(leaguePath(lid)).data; }
+    function memberOf(lid) { return signedIn() && me() in lg(lid).members; }
+    function commOf(lid) { return signedIn() && lg(lid).commissioner == me(); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // Is user u the owner of overall pick k in league data d? (snake order + traded picks)
+    function ownsPick(d, k, u) {
+      let n = d.order.size();
+      let i = k % n;
+      let r = int((k - i) / n);
+      let key = string(k);
+      return (key in d.pickOwners && d.pickOwners[key] == u)
+        || (!(key in d.pickOwners) && ((r % 2 == 0 && d.order[i] == u) || (r % 2 == 1 && d.order[n - 1 - i] == u)));
+    }
+
+    // A single draft pick appended by the manager on the clock, by any member for a computer manager, or by anyone after the clock ran out (+15 s grace).
+    function validPick(d) {
+      let k = d.picks.size();
+      let nd = request.resource.data;
+      let np = nd.picks[k];
+      let total = (d.settings.roster + 4) * d.order.size();
+      return d.status == 'drafting' && d.paused == false && me() in d.members
+        && changed().hasOnly(['picks', 'owner', 'pickDeadline', 'status', 'vote', 'result'])
+        && nd.picks.size() == k + 1
+        && nd.picks[0:k] == d.picks
+        && ownsPick(d, k, np.u)
+        && (np.u == me() || np.u in d.get('bots', []) || (d.settings.clock > 0 && request.time.toMillis() > d.pickDeadline + 15000))
+        && !(np.p in d.owner)
+        && nd.owner.diff(d.owner).affectedKeys().hasOnly([np.p])
+        && nd.owner[np.p] == np.u
+        && (nd.status == d.status || ((nd.status == 'voting' || nd.status == 'complete') && k + 1 == total));
+    }
+
+    match /leagues/{lid} {
+      allow read: if signedIn() && (me() in resource.data.members || resource.data.settings.public == true);
+
+      allow create: if signedIn()
+        && request.resource.data.commissioner == me()
+        && request.resource.data.members == [me()]
+        && request.resource.data.status == 'lobby'
+        && request.resource.data.settings.n >= 2 && request.resource.data.settings.n <= 32;
+
+      // Commissioner: league settings, order, start, pause, undo, clock, closing votes, reversing trades.
+      allow update: if signedIn() && resource.data.commissioner == me()
+        && request.resource.data.commissioner == resource.data.commissioner
+        && request.resource.data.members.hasAll([me()]);
+
+      // Join with the invite code (or freely if the league is public), lobby only.
+      allow update: if signedIn() && !(me() in resource.data.members)
+        && resource.data.status == 'lobby'
+        && resource.data.members.size() < resource.data.settings.n
+        && changed().hasOnly(['members', 'managers', 'lastJoinCode'])
+        && request.resource.data.members == resource.data.members.concat([me()])
+        && request.resource.data.managers.diff(resource.data.managers).affectedKeys().hasOnly([me()])
+        && (resource.data.settings.public == true
+            || request.resource.data.lastJoinCode == get(/databases/$(database)/documents/leagues/$(lid)/secret/invite).data.code);
+
+      // Member renames own franchise, or leaves before the draft.
+      allow update: if signedIn() && me() in resource.data.members
+        && changed().hasOnly(['managers'])
+        && request.resource.data.managers.diff(resource.data.managers).affectedKeys().hasOnly([me()]);
+      allow update: if signedIn() && me() in resource.data.members && resource.data.status == 'lobby'
+        && changed().hasOnly(['members', 'managers', 'order'])
+        && request.resource.data.members == resource.data.members.removeAll([me()])
+        && request.resource.data.managers.diff(resource.data.managers).affectedKeys().hasOnly([me()]);
+
+      // Draft pick.
+      allow update: if signedIn() && validPick(resource.data);
+
+      // Accepting a trade: only the receiving manager, only together with marking that trade accepted.
+      allow update: if signedIn() && me() in resource.data.members && resource.data.status == 'drafting'
+        && changed().hasOnly(['owner', 'pickOwners', 'lastTrade'])
+        && get(/databases/$(database)/documents/leagues/$(lid)/trades/$(request.resource.data.lastTrade)).data.status == 'pending'
+        && getAfter(/databases/$(database)/documents/leagues/$(lid)/trades/$(request.resource.data.lastTrade)).data.status == 'accepted'
+        && getAfter(/databases/$(database)/documents/leagues/$(lid)/trades/$(request.resource.data.lastTrade)).data.to == me();
+
+      // Any member may record the vote result once the voting window has closed.
+      allow update: if signedIn() && me() in resource.data.members && resource.data.status == 'voting'
+        && request.time.toMillis() > resource.data.vote.deadline
+        && changed().hasOnly(['voteHistory', 'status', 'result', 'vote']);
+
+      // Player data locked when the draft starts. Written once by the commissioner.
+      match /snapshot/{doc} {
+        allow read: if memberOf(lid);
+        allow create: if commOf(lid) && lg(lid).status == 'lobby';
+      }
+
+      match /secret/{doc} {
+        allow read: if commOf(lid);
+        allow create: if signedIn() && getAfter(leaguePath(lid)).data.commissioner == me();
+        allow update: if commOf(lid);
+      }
+
+      match /chat/{mid} {
+        allow read: if memberOf(lid);
+        allow create: if memberOf(lid) && request.resource.data.u == me()
+          && request.resource.data.text is string && request.resource.data.text.size() <= 500;
+        allow delete: if commOf(lid);
+      }
+
+      match /log/{x} {
+        allow read: if memberOf(lid);
+        allow create: if memberOf(lid) && request.resource.data.u == me();
+      }
+
+      match /trades/{tid} {
+        allow read: if memberOf(lid);
+        allow create: if memberOf(lid) && request.resource.data.from == me()
+          && request.resource.data.status == 'pending' && request.resource.data.to in lg(lid).members;
+        allow update: if memberOf(lid)
+          && changed().hasOnly(['status', 'decidedAt', 'reversedAt'])
+          && ((resource.data.status == 'pending' && resource.data.to == me() && request.resource.data.status in ['accepted', 'declined'])
+              || (resource.data.status == 'pending' && resource.data.from == me() && request.resource.data.status == 'cancelled')
+              || (resource.data.status == 'accepted' && lg(lid).commissioner == me() && request.resource.data.status == 'reversed'));
+      }
+
+      // Queue and personal rankings: owner only. The commissioner cannot read them.
+      match /private/{uid} {
+        allow read, write: if signedIn() && uid == me() && memberOf(lid);
+      }
+
+      // One voter record per manager per round; it is what limits each manager to one ballot.
+      match /voters/{vid} {
+        allow read: if memberOf(lid);
+        allow create: if memberOf(lid)
+          && lg(lid).status == 'voting'
+          && vid == string(request.resource.data.round) + '_' + me()
+          && request.resource.data.u == me()
+          && request.resource.data.round == lg(lid).vote.round
+          && me() in lg(lid).vote.voters;
+      }
+
+      // Ballots carry no voter id. They can be read only after voting closes.
+      match /ballots/{bid} {
+        allow read: if memberOf(lid) && request.time.toMillis() > lg(lid).vote.deadline;
+        allow create: if memberOf(lid)
+          && lg(lid).status == 'voting'
+          && request.resource.data.keys().hasOnly(['round', 'for'])
+          && request.resource.data.round == lg(lid).vote.round
+          && request.resource.data.for in lg(lid).vote.candidates
+          && request.resource.data.for != me()
+          && !exists(/databases/$(database)/documents/leagues/$(lid)/voters/$(string(request.resource.data.round) + '_' + me()))
+          && existsAfter(/databases/$(database)/documents/leagues/$(lid)/voters/$(string(request.resource.data.round) + '_' + me()));
+      }
+    }
+  }
+}
