@@ -244,6 +244,28 @@
     return m ? el('span', { class: 'tag ' + m[0] }, m[1]) : null;
   }
 
+  // ---------- player profile (measurements, combine, strengths) ----------
+  const strengthLine = p => (p.x && p.x.g ? el('div', { class: 'small strengths' }, p.x.g.slice(0, 2).join(' · ')) : null);
+  function showProfile(p) {
+    const x = p.x || {}, c = x.c || {};
+    const kv = (k, v) => (v === undefined || v === null || v === '' ? null : el('div', { class: 'kv' }, el('span', { class: 'muted' }, k), el('span', null, String(v))));
+    const ft = inch => `${Math.floor(inch / 12)}'${Math.round(inch % 12)}"`;
+    const drills = [kv('40-yard dash', c['40'] && c['40'].toFixed(2) + ' s'), kv('Bench press', c.bench && c.bench + ' reps'), kv('Vertical', c.vert && c.vert + '"'),
+      kv('Broad jump', c.broad && ft(c.broad)), kv('3-cone', c.cone && c.cone.toFixed(2) + ' s'), kv('Shuttle', c.sh && c.sh.toFixed(2) + ' s')].filter(Boolean);
+    const rk = L && L.settings.rankings && p.kind !== 'S' ? rankBadge(p) : null;
+    modal(el('div', { class: 'profile' },
+      el('h3', { class: 'plain' }, p.n, ' ', tags(p)),
+      el('div', { class: 'small muted' }, (p.t || 'No team') + ' · ', p.q.map(q => posBadge(q)), rk ? [' ', rk] : null),
+      p.kind === 'S' ? el('p', { class: 'small muted' }, p.s || '') : [
+        el('div', { class: 'kvs' }, kv('Height', x.ht), kv('Weight', x.wt && x.wt + ' lb'), kv('College', x.col), kv('NFL seasons', x.exp === undefined ? null : x.exp === 0 ? 'Rookie' : x.exp), kv('Entered NFL', x.dr)),
+        el('h4', null, 'Combine'),
+        drills.length ? el('div', { class: 'kvs' }, drills) : el('p', { class: 'small muted' }, 'No NFL Combine results on file (pro-day times are not included).'),
+        el('h4', null, 'Strengths'),
+        x.g ? el('div', { class: 'chips static' }, x.g.map(t => el('span', { class: 'chip' }, t))) : el('p', { class: 'small muted' }, 'No standout stat strengths in the last two seasons (or not enough playing time).'),
+        el('p', { class: 'small muted' }, 'Strengths come from the last two seasons of stats compared with others at his position, not from scouting reports. Combine results via nflverse.')]
+    ));
+  }
+
   // ================= RENDER =================
   function render() {
     const root = $('#app');
@@ -485,7 +507,7 @@
   // Locks today's player data for this league, then starts the draft.
   async function startLeague(id, randomOrder) {
     let lock = null;
-    try { await api.setSnapshot(id, { json: E.CURRENT_JSON, version: E.DATA.version || E.DATA.asof, at: now() }); lock = E.DATA.version || E.DATA.asof; }
+    try { await api.setSnapshot(id, { json: E.LOCK_JSON, version: E.DATA.version || E.DATA.asof, at: now() }); lock = E.DATA.version || E.DATA.asof; }
     catch (e) { console.warn('snapshot', e); toast('Player data could not be locked for this league (update the security rules). It will use the latest data.', true); }
     await api.tx(id, Lc => {
       if (Lc.status !== 'lobby') throw new Error('Already started');
@@ -586,8 +608,9 @@
     const inQ = priv.queue.includes(p.id), onB = priv.board.includes(p.id);
     return el('div', { class: 'prow' + (d ? ' taken' : '') },
       el('div', { class: 'pmain' },
-        el('div', { class: 'pname' }, p.n, ' ', tags(p), ' ', rankBadge(p)),
+        el('div', { class: 'pname' }, el('button', { class: 'linkbtn', onclick: () => showProfile(p) }, p.n), ' ', tags(p), ' ', rankBadge(p)),
         el('div', { class: 'small muted' }, (p.t || '—') + ' · ', p.q.map(q => posBadge(q)), d ? ` ${mgrName((L.owner || {})[p.id] || d.by)}, #${d.k + 1}` : ''),
+        strengthLine(p),
         reason ? el('div', { class: 'small warn' }, reason) : null),
       el('div', { class: 'pact' }, extra || null,
         el('button', { class: 'btn small icon ' + (onB ? 'on' : ''), title: onB ? 'Remove from My Board' : 'Add to My Board', 'aria-label': 'My Board', onclick: () => toggleList('board', p.id) }, onB ? '★' : '☆'),
@@ -606,12 +629,12 @@
   }
   function vRoster(body, uid) {
     const T = D.teams.get(uid); const R = L.settings.roster;
-    const m = E.match(T.players, SLOTS), ms = E.match(T.staff, ROLES);
-    const used = new Set(m.bySlot.filter(Boolean)); const reserves = T.players.filter(x => !used.has(x));
+    const m = E.lineup(T.players, SLOTS), ms = E.lineup(T.staff, ROLES);
+    const reserves = m.extra;
     const st = (l, v) => el('div', { class: 'stat' }, el('div', { class: 'v' }, v), el('div', { class: 'small muted' }, l));
     body.append(el('div', { class: 'summary' }, st('Players', `${T.players.length}/${R}`), st('Staff', `${T.staff.length}/4`), st('Required open', String(T.unmet.length + T.unmetStaff.length)), st('Picks left', String(T.future.length))));
     const pickInfo = id => { const d = D.drafted.get(id); return d ? `#${d.k + 1}${d.by !== uid ? ' · via trade' : ''}` : ''; };
-    const row = (slot, id, hint) => { const p = id ? PEOPLE.get(id) : null; const key = slot || (p ? p.q[0] : ''); return el('div', { class: 'slot' + (p ? '' : ' open') }, el('div', { class: 'slab' }, key ? posBadge(key, key === 'DEF' ? '11th D' : key) : ''), el('div', { class: 'sval' }, p ? [el('span', null, p.n, ' '), tags(p), el('span', { class: 'small muted' }, ` ${p.t || '—'} · ${pickInfo(id)}`)] : el('span', { class: 'muted' }, 'Open' + (hint ? ' · ' + hint : '')))); };
+    const row = (slot, id, hint) => { const p = id ? PEOPLE.get(id) : null; const key = slot || (p ? p.q[0] : ''); return el('div', { class: 'slot' + (p ? '' : ' open') }, el('div', { class: 'slab' }, key ? posBadge(key, key === 'DEF' ? '11th D' : key) : ''), el('div', { class: 'sval' }, p ? [el('button', { class: 'linkbtn', onclick: () => showProfile(p) }, p.n), ' ', tags(p), el('span', { class: 'small muted' }, ` ${p.t || '—'} · ${pickInfo(id)}`)] : el('span', { class: 'muted' }, 'Open' + (hint ? ' · ' + hint : '')))); };
     [['Offense', ['QB', 'RB', 'WR', 'TE', 'LT', 'LG', 'C', 'RG', 'RT']], ['Defense', [...DEF, 'DEF']], ['Special teams', ['K', 'P']]].forEach(([g, ps]) => {
       const sec = el('div', { class: 'sec' }, el('h3', null, g));
       SLOTS.forEach((s, i) => { if (ps.includes(s)) sec.append(row(s, m.bySlot[i], s === 'DEF' ? 'DE/DT/LB/CB/S' : '')); });
@@ -830,12 +853,12 @@
   function exportText() {
     const lines = [L.name, `${L.order.length} franchises · ${L.settings.roster} players + 4 staff`, ''];
     L.order.forEach(u => {
-      const T = D.teams.get(u); const m = E.match(T.players, SLOTS), ms = E.match(T.staff, ROLES); const used = new Set(m.bySlot.filter(Boolean));
+      const T = D.teams.get(u); const m = E.lineup(T.players, SLOTS), ms = E.lineup(T.staff, ROLES);
       const nm = id => { if (!id) return '(open)'; const p = PEOPLE.get(id); return `${p.n} (${p.t || 'FA'}, ${p.q.join('/')})`; };
       lines.push('== ' + mgrName(u) + ' ==');
       ROLES.forEach((r, i) => lines.push(`${r}: ${nm(ms.bySlot[i])}`));
       SLOTS.forEach((s, i) => lines.push(`${SLOT_LABEL[s] || s}: ${nm(m.bySlot[i])}`));
-      T.players.filter(x => !used.has(x)).forEach(id => lines.push('Unrestricted: ' + nm(id)));
+      m.extra.forEach(id => lines.push('Unrestricted: ' + nm(id)));
       lines.push('');
     });
     const ta = el('textarea', { class: 'export', readonly: true }); ta.value = lines.join('\n');

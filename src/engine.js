@@ -35,6 +35,31 @@
     }
     return { size, bySlot };
   }
+  // Display lineup, built in pick order: everyone keeps his spot as later picks arrive. A new pick goes to the first
+  // open slot of his first listed position, then his other positions, then the 11th-defender slot. Only when none is
+  // open and a multi-position teammate can slide over to make room does anyone move (fewest slides possible).
+  function lineup(ids, slots) {
+    const bySlot = new Array(slots.length).fill(null), extra = [];
+    ids.forEach(id => {
+      const p = PEOPLE.get(id); let at = -1;
+      for (const q of p.q) { at = slots.findIndex((s, i) => bySlot[i] === null && s === q); if (at >= 0) break; }
+      if (at < 0) at = slots.findIndex((s, i) => bySlot[i] === null && accepts(s, p));
+      if (at >= 0) { bySlot[at] = id; return; }
+      // No open spot of his own: the shortest chain of slides (breadth-first) that frees one, if any exists.
+      const prev = new Map(), q = [];
+      slots.forEach((s, i) => { if (accepts(s, p)) { prev.set(i, -1); q.push(i); } });
+      let end = -1;
+      while (q.length) {
+        const sI = q.shift();
+        if (bySlot[sI] === null) { end = sI; break; }
+        const occ = PEOPLE.get(bySlot[sI]);
+        slots.forEach((s, j) => { if (!prev.has(j) && s !== slots[sI] && accepts(s, occ)) { prev.set(j, sI); q.push(j); } });
+      }
+      if (end < 0) { extra.push(id); return; }
+      for (let cur = end; ;) { const from = prev.get(cur); bySlot[cur] = from === -1 ? id : bySlot[from]; if (from === -1) break; cur = from; }
+    });
+    return { bySlot, extra };
+  }
   const unmetOf = (ids, slots) => { const m = match(ids, slots); return slots.filter((s, i) => m.bySlot[i] === null); };
 
   // ---- league geometry ----
@@ -58,6 +83,8 @@
       const t = teams.get(owner[pid]); if (!t) continue;
       (PEOPLE.get(pid).kind === 'S' ? t.staff : t.players).push(pid);
     }
+    const pickNo = id => (drafted.has(id) ? drafted.get(id).k : 1e9);
+    teams.forEach(t => { t.players.sort((a, b) => pickNo(a) - pickNo(b)); t.staff.sort((a, b) => pickNo(a) - pickNo(b)); });
     for (let k = L.picks.length; k < totalPicks(L); k++) { const t = teams.get(ownerOfPick(L, k)); if (t) t.future.push(k); }
     teams.forEach(t => { t.unmet = unmetOf(t.players, SLOTS); t.unmetStaff = unmetOf(t.staff, ROLES); });
     const supply = {};
@@ -217,12 +244,17 @@
   function init(src) {
     DATA.asof = src.asof || ''; DATA.version = src.version || src.asof || ''; DATA.players = src.players; DATA.staff = src.staff;
     PEOPLE.clear();
-    DATA.players.forEach(p => { p.kind = 'P'; PEOPLE.set(p.id, p); });
+    DATA.players.forEach(p => { p.kind = 'P'; if (!p.x && EXTRA.has(p.id)) p.x = EXTRA.get(p.id); PEOPLE.set(p.id, p); });
     DATA.staff.forEach(p => { p.kind = 'S'; PEOPLE.set(p.id, p); });
     ALL_IDS.length = 0;
     [...PEOPLE.keys()].sort((a, b) => PEOPLE.get(a).n.localeCompare(PEOPLE.get(b).n)).forEach(id => ALL_IDS.push(id));
     buildRanks();
   }
+  // Profile extras (x) aren't part of a league's lock: the snapshot stays small (Firestore docs max 1 MiB) and
+  // locked leagues show the latest measurements and strengths.
+  const CUR = JSON.parse(CURRENT_JSON);
+  const EXTRA = new Map(CUR.players.filter(p => p.x).map(p => [p.id, p.x]));
+  const LOCK_JSON = JSON.stringify(Object.assign({}, CUR, { players: CUR.players.map(p => { const { x, ...rest } = p; return rest; }) }));
   const useCurrent = () => init(JSON.parse(CURRENT_JSON));
   useCurrent();
   const posRank = (id, pos) => { const p = PEOPLE.get(id); const k = pos || (p && p.q[0]); return (RANK.pos[k] && RANK.pos[k].get(id)) || null; };
@@ -236,6 +268,6 @@
     return { tally: t, max, top: Object.keys(t).filter(k => t[k] === max) };
   }
 
-  G.FFE = { init, useCurrent, CURRENT_JSON, RANK, posRank, DATA, PEOPLE, ALL_IDS, REQ, POS_P, DEF, SLOTS, ROLES, SLOT_LABEL, match, unmetOf, nTeams, rounds, totalPicks, snakeIdx,
+  G.FFE = { init, useCurrent, CURRENT_JSON, LOCK_JSON, RANK, posRank, DATA, PEOPLE, ALL_IDS, REQ, POS_P, DEF, SLOTS, ROLES, SLOT_LABEL, match, lineup, unmetOf, nTeams, rounds, totalPicks, snakeIdx,
     ownerOfPick, roundOf, pickInRound, onClock, derive, illegalPick, fillsNeed, autoChoice, tradeProblem, applyTrade, poolProblems, tally };
 })(window);

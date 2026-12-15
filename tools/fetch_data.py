@@ -22,7 +22,7 @@ def seasons():
 
 
 def files():
-    out = [('schedules/games.csv', 'games.csv')]
+    out = [('schedules/games.csv', 'games.csv'), ('combine/combine.csv', 'combine.csv')]
     for s in seasons():
         out += [(f'rosters/roster_{s}.csv', f'roster_{s}.csv'),
                 (f'depth_charts/depth_charts_{s}.csv', f'depth_charts_{s}.csv'),

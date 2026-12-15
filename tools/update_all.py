@@ -40,6 +40,7 @@ def main():
     fetch_data.fetch(offline=offline)
     build_personnel.build()
     runpy.run_path(os.path.join(HERE, 'build_rankings.py'), run_name='__main__')
+    runpy.run_path(os.path.join(HERE, 'build_profiles.py'), run_name='__main__')
     data = json.load(open(out))
     problems = check(data, previous)
     if problems:
