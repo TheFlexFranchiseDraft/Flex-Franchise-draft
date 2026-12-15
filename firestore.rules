@@ -33,7 +33,7 @@ service cloud.firestore {
       let k = d.picks.size();
       let nd = request.resource.data;
       let np = nd.picks[k];
-      let total = (d.settings.roster + 4) * d.order.size();
+      let total = (d.settings.roster + d.settings.get('staffN', 4)) * d.order.size();
       return d.status == 'drafting' && d.paused == false && me() in d.members
         && changed().hasOnly(['picks', 'owner', 'pickDeadline', 'status', 'vote', 'result'])
         && nd.picks.size() == k + 1

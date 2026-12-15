@@ -2,7 +2,8 @@
 (function () {
   'use strict';
   const E = window.FFE;
-  const { PEOPLE, ALL_IDS, POS_P, DEF, SLOTS, ROLES, SLOT_LABEL } = E;
+  const { PEOPLE, ALL_IDS, POS_P, DEF, SLOTS, SLOT_LABEL } = E;
+  const RL = () => E.rolesOf(L);   // this league's staff roles (new leagues: HC, OC, DC)
 
   // ---------- helpers ----------
   const $ = (s, r = document) => r.querySelector(s);
@@ -353,7 +354,7 @@
       el('p', { class: 'muted' }, 'A private draft against computer managers. It starts as soon as you tap Start. There\'s no champion vote, since you\'re the only person voting.'),
       fld('Your franchise name', el('input', { name: 'franchise', maxlength: 40, value: me.name + "'s Franchise" })),
       fld('Total teams (including you)', el('input', { name: 'n', type: 'number', min: 2, max: 32, value: 8 })),
-      fld('Player roster size', sl('roster', [[32, 'Standard: 32 players (36 rounds)'], [40, 'Expanded: 40 (44 rounds)'], [46, 'Advanced: 46 (50 rounds)'], [52, 'Full Franchise: 52 (56 rounds)']], 32)),
+      fld('Player roster size', sl('roster', [[32, 'Standard: 32 players (35 rounds)'], [40, 'Expanded: 40 (43 rounds)'], [46, 'Advanced: 46 (49 rounds)'], [52, 'Full Franchise: 52 (55 rounds)']], 32)),
       fld('Your draft slot', el('input', { name: 'slot', type: 'number', min: 0, max: 32, value: 0 }), '0 = random'),
       fld('Your pick clock', sl('clock', CLOCKS, 0)),
       fld('Player rankings', sl('rankings', [['1', 'On'], ['0', 'Off (alphabetical only)']], '1')),
@@ -365,13 +366,13 @@
     async function go_(fd) {
       const n = Math.round(+fd.get('n')), err = $('#cpu-err');
       if (!(n >= 2 && n <= 32)) { err.textContent = 'Teams must be 2 to 32.'; return; }
-      const probs = E.poolProblems(n); if (probs.length) { err.textContent = probs.join('; '); return; }
+      const probs = E.poolProblems(n, E.NEW_ROLES); if (probs.length) { err.textContent = probs.join('; '); return; }
       err.textContent = 'Setting up your draft…';
       const fr = (fd.get('franchise') || me.name).toString().slice(0, 40);
       const id = await guard(async () => {
         const data = {
           name: fr + ' vs Computer', commissioner: me.uid, members: [me.uid], managers: { [me.uid]: { name: me.name, franchise: fr, joinedAt: now() } },
-          settings: { n, roster: +fd.get('roster'), clock: +fd.get('clock'), trading: false, rankings: fd.get('rankings') === '1', champ: 'vote', tie: 'shared', voteHours: 24, public: false, mode: 'traditional', vsComputer: true },
+          settings: { n, roster: +fd.get('roster'), clock: +fd.get('clock'), trading: false, rankings: fd.get('rankings') === '1', champ: 'vote', tie: 'shared', voteHours: 24, public: false, mode: 'traditional', vsComputer: true, roles: E.NEW_ROLES, staffN: 3 },
           status: 'lobby', paused: false, order: [], picks: [], owner: {}, pickOwners: {}, pickDeadline: 0, createdAt: now(), dataAsOf: E.DATA.asof
         };
         const lid = await api.createLeague(data, rid(8));
@@ -395,7 +396,7 @@
       field('League name', el('input', { name: 'name', maxlength: 50, value: me.name + "'s League" })),
       field('Your franchise name', el('input', { name: 'franchise', maxlength: 40, value: me.name + "'s Franchise" })),
       field('Managers', el('input', { name: 'n', type: 'number', min: 2, max: 32, value: 8 })),
-      field('Player roster size', sel('roster', [[32, 'Standard: 32 players (36 rounds)'], [40, 'Expanded: 40 (44 rounds)'], [46, 'Advanced: 46 (50 rounds)'], [52, 'Full Franchise: 52 (56 rounds)']], 32)),
+      field('Player roster size', sel('roster', [[32, 'Standard: 32 players (35 rounds)'], [40, 'Expanded: 40 (43 rounds)'], [46, 'Advanced: 46 (49 rounds)'], [52, 'Full Franchise: 52 (55 rounds)']], 32)),
       field('Pick clock', sel('clock', CLOCKS, 120), 'When a clock runs out, the system auto-picks from that manager\'s queue, or by team needs.'),
       field('Trading', sel('trading', [['1', 'On (during the draft only)'], ['0', 'Off']], '1')),
       field('Champion', sel('champ', [['vote', 'League vote']], 'vote'), 'Statistical ranking unlocks once the Flex Personnel Rating is finished.'),
@@ -411,11 +412,11 @@
     async function create(fd) {
       const n = Math.round(+fd.get('n')); const err = $('#create-err');
       if (!(n >= 2 && n <= 32)) { err.textContent = 'Managers must be 2 to 32.'; return; }
-      const probs = E.poolProblems(n); if (probs.length) { err.textContent = 'The personnel pool can\'t support that many managers: ' + probs.join('; '); return; }
+      const probs = E.poolProblems(n, E.NEW_ROLES); if (probs.length) { err.textContent = 'The personnel pool can\'t support that many managers: ' + probs.join('; '); return; }
       const data = {
         name: (fd.get('name') || 'League').toString().slice(0, 50), commissioner: me.uid, members: [me.uid],
         managers: { [me.uid]: { name: me.name, franchise: (fd.get('franchise') || me.name).toString().slice(0, 40), joinedAt: now() } },
-        settings: { n, roster: +fd.get('roster'), clock: +fd.get('clock'), trading: fd.get('trading') === '1', rankings: fd.get('rankings') === '1', champ: 'vote', tie: fd.get('tie'), voteHours: +fd.get('voteHours'), public: fd.get('public') === '1', mode: 'traditional' },
+        settings: { n, roster: +fd.get('roster'), clock: +fd.get('clock'), trading: fd.get('trading') === '1', rankings: fd.get('rankings') === '1', champ: 'vote', tie: fd.get('tie'), voteHours: +fd.get('voteHours'), public: fd.get('public') === '1', mode: 'traditional', roles: E.NEW_ROLES, staffN: 3 },
         status: 'lobby', paused: false, order: [], picks: [], owner: {}, pickOwners: {}, pickDeadline: 0, createdAt: now(), dataAsOf: E.DATA.asof
       };
       const id = await guard(() => api.createLeague(data, rid(8)));
@@ -429,7 +430,7 @@
     const card = el('div', { class: 'card' },
       el('div', { class: 'row between' }, el('h2', null, L.name), el('button', { class: 'btn small', onclick: () => go('/') }, 'My leagues')),
       el('p', { class: 'muted' }, `Waiting for managers · ${L.members.length}/${s.n} joined`),
-      el('div', { class: 'chips static' }, [`${s.roster} players + 4 staff`, `${s.roster + 4} rounds`, `Clock: ${clockLabel(s.clock)}`, s.trading ? 'Trading on' : 'Trading off', s.rankings ? 'Rankings on' : 'Rankings off', `Tie: ${s.tie === 'vote' ? 'tiebreaker vote' : 'shared'}`, s.public ? 'Public' : 'Invite only'].map(t => el('span', { class: 'chip' }, t))));
+      el('div', { class: 'chips static' }, [`${s.roster} players + ${E.staffN(L)} staff`, `${s.roster + E.staffN(L)} rounds`, `Clock: ${clockLabel(s.clock)}`, s.trading ? 'Trading on' : 'Trading off', s.rankings ? 'Rankings on' : 'Rankings off', `Tie: ${s.tie === 'vote' ? 'tiebreaker vote' : 'shared'}`, s.public ? 'Public' : 'Invite only'].map(t => el('span', { class: 'chip' }, t))));
     const inv = el('div', { class: 'card' }, el('h3', { class: 'plain' }, 'Invite managers'));
     if (isComm()) {
       const box = el('div', { class: 'invite' }, 'Loading invite link…');
@@ -500,7 +501,7 @@
   }
   async function startDraft() {
     const n = L.members.length;
-    const probs = E.poolProblems(n); if (probs.length) return toast(probs[0], true);
+    const probs = E.poolProblems(n, RL()); if (probs.length) return toast(probs[0], true);
     const ok = await guard(async () => { await startLeague(LID, !(L.order && L.order.length)); return true; });
     if (ok) logAction('The draft has started');
   }
@@ -553,7 +554,7 @@
   const canPickNow = () => L.status === 'drafting' && !L.paused && E.onClock(L) === me.uid;
 
   function vPlayers(body) {
-    const filters = ['ALL', 'NEEDS', ...POS_P, 'GM', 'HC', 'OC', 'DC'];
+    const filters = ['ALL', 'NEEDS', ...POS_P, ...RL()];
     const search = el('input', { id: 'psearch', class: 'search', type: 'search', placeholder: 'Search by name', value: UI.search });
     search.addEventListener('input', () => { UI.search = search.value; UI.showN = 60; list(); });
     const chk = (label, key) => { const c = el('input', { type: 'checkbox', checked: UI[key] }); c.addEventListener('change', () => { UI[key] = c.checked; UI.showN = 60; list(); }); return el('label', { class: 'chk' }, c, label); };
@@ -569,6 +570,7 @@
       const rows = []; let total = 0;
       for (const id of ALL_IDS) {
         const p = PEOPLE.get(id);
+        if (p.kind === 'S' && !p.q.some(r => RL().includes(r))) continue;   // e.g. GMs in leagues without a GM spot
         if (UI.hideDrafted && D.drafted.has(id)) continue;
         if (UI.hideAvail && (p.s === 'Practice squad' || p.s === 'Free agent')) continue;
         if (UI.pos === 'NEEDS') { if (!E.fillsNeed(T, p)) continue; } else if (UI.pos !== 'ALL' && !p.q.includes(UI.pos)) continue;
@@ -629,10 +631,10 @@
   }
   function vRoster(body, uid) {
     const T = D.teams.get(uid); const R = L.settings.roster;
-    const m = E.lineup(T.players, SLOTS), ms = E.lineup(T.staff, ROLES);
+    const m = E.lineup(T.players, SLOTS), ms = E.lineup(T.staff, RL());
     const reserves = m.extra;
     const st = (l, v) => el('div', { class: 'stat' }, el('div', { class: 'v' }, v), el('div', { class: 'small muted' }, l));
-    body.append(el('div', { class: 'summary' }, st('Players', `${T.players.length}/${R}`), st('Staff', `${T.staff.length}/4`), st('Required open', String(T.unmet.length + T.unmetStaff.length)), st('Picks left', String(T.future.length))));
+    body.append(el('div', { class: 'summary' }, st('Players', `${T.players.length}/${R}`), st('Staff', `${T.staff.length}/${E.staffN(L)}`), st('Required open', String(T.unmet.length + T.unmetStaff.length)), st('Picks left', String(T.future.length))));
     const pickInfo = id => { const d = D.drafted.get(id); return d ? `#${d.k + 1}${d.by !== uid ? ' · via trade' : ''}` : ''; };
     const row = (slot, id, hint) => { const p = id ? PEOPLE.get(id) : null; const key = slot || (p ? p.q[0] : ''); return el('div', { class: 'slot' + (p ? '' : ' open') }, el('div', { class: 'slab' }, key ? posBadge(key, key === 'DEF' ? '11th D' : key) : ''), el('div', { class: 'sval' }, p ? [el('button', { class: 'linkbtn', onclick: () => showProfile(p) }, p.n), ' ', tags(p), el('span', { class: 'small muted' }, ` ${p.t || '—'} · ${pickInfo(id)}`)] : el('span', { class: 'muted' }, 'Open' + (hint ? ' · ' + hint : '')))); };
     [['Offense', ['QB', 'RB', 'WR', 'TE', 'LT', 'LG', 'C', 'RG', 'RT']], ['Defense', [...DEF, 'DEF']], ['Special teams', ['K', 'P']]].forEach(([g, ps]) => {
@@ -640,7 +642,7 @@
       SLOTS.forEach((s, i) => { if (ps.includes(s)) sec.append(row(s, m.bySlot[i], s === 'DEF' ? 'DE/DT/LB/CB/S' : '')); });
       body.append(sec);
     });
-    const ss = el('div', { class: 'sec' }, el('h3', null, 'Franchise staff')); ROLES.forEach((r, i) => ss.append(row(r, ms.bySlot[i]))); body.append(ss);
+    const ss = el('div', { class: 'sec' }, el('h3', null, 'Franchise staff')); RL().forEach((r, i) => ss.append(row(r, ms.bySlot[i]))); body.append(ss);
     const rs = el('div', { class: 'sec' }, el('h3', null, `Unrestricted picks (${reserves.length}/${R - SLOTS.length})`));
     if (!reserves.length) rs.append(el('div', { class: 'small muted pad' }, 'None yet.')); reserves.forEach(id => rs.append(row('', id))); body.append(rs);
     if (T.future.length) body.append(el('p', { class: 'small muted' }, 'Upcoming picks: ' + T.future.slice(0, 12).map(k => `R${E.roundOf(L, k)} #${k + 1}`).join(', ') + (T.future.length > 12 ? '…' : '')));
@@ -851,12 +853,12 @@
     vRoster($('#rost'), UI.viewTeam);
   }
   function exportText() {
-    const lines = [L.name, `${L.order.length} franchises · ${L.settings.roster} players + 4 staff`, ''];
+    const lines = [L.name, `${L.order.length} franchises · ${L.settings.roster} players + ${E.staffN(L)} staff`, ''];
     L.order.forEach(u => {
-      const T = D.teams.get(u); const m = E.lineup(T.players, SLOTS), ms = E.lineup(T.staff, ROLES);
+      const T = D.teams.get(u); const m = E.lineup(T.players, SLOTS), ms = E.lineup(T.staff, RL());
       const nm = id => { if (!id) return '(open)'; const p = PEOPLE.get(id); return `${p.n} (${p.t || 'FA'}, ${p.q.join('/')})`; };
       lines.push('== ' + mgrName(u) + ' ==');
-      ROLES.forEach((r, i) => lines.push(`${r}: ${nm(ms.bySlot[i])}`));
+      RL().forEach((r, i) => lines.push(`${r}: ${nm(ms.bySlot[i])}`));
       SLOTS.forEach((s, i) => lines.push(`${SLOT_LABEL[s] || s}: ${nm(m.bySlot[i])}`));
       m.extra.forEach(id => lines.push('Unrestricted: ' + nm(id)));
       lines.push('');
@@ -868,7 +870,7 @@
   function rulesCard() {
     return el('details', { class: 'card' }, el('summary', null, 'Draft rules (quick version)'),
       el('ul', { class: 'small' },
-        el('li', null, 'Snake draft. Every franchise drafts its player roster plus 4 staff: GM, HC, OC, DC.'),
+        el('li', null, 'Snake draft. Every franchise drafts its player roster plus 3 staff: head coach (HC), offensive coordinator (OC) and defensive coordinator (DC). You are the general manager. (Leagues created before this change keep a GM spot.)'),
         el('li', null, 'Required: 2 QB, 2 RB, 3 WR, 2 TE, LT, LG, C, RG, RT, 2 DE, 2 DT, 3 LB, 2 CB, 1 S, K, P, plus an 11th defender (DE/DT/LB/CB/S). Every other pick is unrestricted.'),
         el('li', null, 'Picks that would make a legal roster impossible are blocked.'),
         el('li', null, 'Players are assumed fully healthy. Rankings are off unless the commissioner turns them on; until the Flex Personnel Rating is ready they are interim, based on 2024–26 stats.'),

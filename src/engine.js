@@ -13,7 +13,12 @@
   const SLOTS = [];
   POS_P.forEach(p => { for (let i = 0; i < REQ[p]; i++) SLOTS.push(p); });
   SLOTS.push('DEF');
+  // Staff roles. Leagues created after the GM was dropped store settings.roles = ['HC', 'OC', 'DC'];
+  // older leagues (no roles setting) keep all four.
   const ROLES = ['GM', 'HC', 'OC', 'DC'];
+  const NEW_ROLES = ['HC', 'OC', 'DC'];
+  const rolesOf = L => (L && L.settings && L.settings.roles) || ROLES;
+  const staffN = L => rolesOf(L).length;
   const SLOT_LABEL = { DEF: '11th defender' };
 
   function accepts(slot, person) { return slot === 'DEF' ? person.q.some(x => DEF.includes(x)) : person.q.includes(slot); }
@@ -64,7 +69,7 @@
 
   // ---- league geometry ----
   const nTeams = L => L.order.length;
-  const rounds = L => L.settings.roster + 4;
+  const rounds = L => L.settings.roster + staffN(L);
   const totalPicks = L => rounds(L) * nTeams(L);
   function snakeIdx(k, n) { const r = Math.floor(k / n), i = k % n; return r % 2 === 0 ? i : n - 1 - i; }
   function ownerOfPick(L, k) { return (L.pickOwners && L.pickOwners[k]) || L.order[snakeIdx(k, nTeams(L))]; }
@@ -86,9 +91,9 @@
     const pickNo = id => (drafted.has(id) ? drafted.get(id).k : 1e9);
     teams.forEach(t => { t.players.sort((a, b) => pickNo(a) - pickNo(b)); t.staff.sort((a, b) => pickNo(a) - pickNo(b)); });
     for (let k = L.picks.length; k < totalPicks(L); k++) { const t = teams.get(ownerOfPick(L, k)); if (t) t.future.push(k); }
-    teams.forEach(t => { t.unmet = unmetOf(t.players, SLOTS); t.unmetStaff = unmetOf(t.staff, ROLES); });
+    teams.forEach(t => { t.unmet = unmetOf(t.players, SLOTS); t.unmetStaff = unmetOf(t.staff, rolesOf(L)); });
     const supply = {};
-    [...POS_P, 'DEF', ...ROLES].forEach(k => supply[k] = 0);
+    [...POS_P, 'DEF', ...rolesOf(L)].forEach(k => supply[k] = 0);
     PEOPLE.forEach(p => {
       if (drafted.has(p.id)) return;
       p.q.forEach(q => supply[q]++);
@@ -105,10 +110,12 @@
     let nu = T.unmet, nus = T.unmetStaff;
     const R = L.settings.roster;
     if (p.kind === 'S') {
-      if (T.staff.length >= 4) return 'All 4 staff spots are filled';
-      const m = match([...T.staff, pid], ROLES);
+      const RL = rolesOf(L);
+      if (!p.q.some(r => RL.includes(r))) return p.q.join('/') + ' is not a staff role in this league';
+      if (T.staff.length >= RL.length) return `All ${RL.length} staff spots are filled`;
+      const m = match([...T.staff, pid], RL);
       if (m.size < T.staff.length + 1) return 'No open staff role fits ' + p.q.join('/');
-      nu = T.unmet; nus = ROLES.filter((r, i) => m.bySlot[i] === null);
+      nu = T.unmet; nus = RL.filter((r, i) => m.bySlot[i] === null);
     } else {
       if (T.players.length >= R) return 'Player roster is full';
       const u = unmetOf([...T.players, pid], SLOTS);
@@ -117,7 +124,7 @@
     }
     // remaining picks must still cover remaining staff + players
     const futAfter = T.future.length - 1;
-    const needAfter = (R - T.players.length - (p.kind === 'P' ? 1 : 0)) + (4 - T.staff.length - (p.kind === 'S' ? 1 : 0));
+    const needAfter = (R - T.players.length - (p.kind === 'P' ? 1 : 0)) + (staffN(L) - T.staff.length - (p.kind === 'S' ? 1 : 0));
     if (futAfter !== needAfter) return 'Pick count mismatch';
     const demand = {};
     D.teams.forEach((X, u) => {
@@ -142,7 +149,7 @@
     rnd = rnd || Math.random;
     for (const id of queue || []) if (!illegalPick(L, D, uid, id)) return id;
     const T = D.teams.get(uid), R = L.settings.roster;
-    const remP = R - T.players.length, remS = 4 - T.staff.length;
+    const remP = R - T.players.length, remS = staffN(L) - T.staff.length;
     const forced = remP > 0 && remP === T.unmet.length;
     let wantStaff = false;
     if (remS > 0) {
@@ -197,11 +204,11 @@
       const players = ppl.filter(x => PEOPLE.get(x).kind === 'P'), staff = ppl.filter(x => PEOPLE.get(x).kind === 'S');
       const fut = T.future.length - out.picks.length + inn.picks.length;
       if (players.length > R) return name + ' would have too many players';
-      if (staff.length > 4) return name + ' would have too many staff';
-      if (match(staff, ROLES).size < staff.length) return name + ' would have two staff who can\'t fill separate roles';
+      if (staff.length > staffN(L)) return name + ' would have too many staff';
+      if (match(staff, rolesOf(L)).size < staff.length) return name + ' would have two staff who can\'t fill separate roles';
       const u = unmetOf(players, SLOTS).length;
       if (u > R - players.length) return name + ' could no longer fill its required positions';
-      if (fut !== (R - players.length) + (4 - staff.length)) return name + ' would end up with the wrong number of picks';
+      if (fut !== (R - players.length) + (staffN(L) - staff.length)) return name + ' would end up with the wrong number of picks';
       return null;
     };
     return check(tr.from, g, r, 'The proposing team') || check(tr.to, r, g, 'The receiving team');
@@ -213,14 +220,15 @@
     return { owner, pickOwners: po };
   }
 
-  function poolProblems(n) {
+  function poolProblems(n, roles) {
+    roles = roles || ROLES;
     const out = [];
     const cnt = {}; POS_P.forEach(p => cnt[p] = 0); let def = 0;
     DATA.players.forEach(p => { p.q.forEach(q => cnt[q]++); if (p.q.some(x => DEF.includes(x))) def++; });
     POS_P.forEach(p => { if (cnt[p] < REQ[p] * n) out.push(`only ${cnt[p]} qualified ${p}s for ${REQ[p] * n} spots`); });
     const defNeed = DEF.reduce((a, d) => a + REQ[d], 0) * n + n;
     if (def < defNeed) out.push(`only ${def} defenders for ${defNeed} spots`);
-    const slots = []; for (let i = 0; i < n; i++) slots.push(...ROLES);
+    const slots = []; for (let i = 0; i < n; i++) slots.push(...roles);
     const m = match(DATA.staff.map(s => s.id), slots);
     if (m.size < slots.length) out.push(`only enough distinct staff for ${m.size} of ${slots.length} staff spots`);
     return out;
@@ -268,6 +276,6 @@
     return { tally: t, max, top: Object.keys(t).filter(k => t[k] === max) };
   }
 
-  G.FFE = { init, useCurrent, CURRENT_JSON, LOCK_JSON, RANK, posRank, DATA, PEOPLE, ALL_IDS, REQ, POS_P, DEF, SLOTS, ROLES, SLOT_LABEL, match, lineup, unmetOf, nTeams, rounds, totalPicks, snakeIdx,
+  G.FFE = { init, useCurrent, CURRENT_JSON, LOCK_JSON, RANK, posRank, DATA, PEOPLE, ALL_IDS, REQ, POS_P, DEF, SLOTS, ROLES, NEW_ROLES, rolesOf, staffN, SLOT_LABEL, match, lineup, unmetOf, nTeams, rounds, totalPicks, snakeIdx,
     ownerOfPick, roundOf, pickInRound, onClock, derive, illegalPick, fillsNeed, autoChoice, tradeProblem, applyTrade, poolProblems, tally };
 })(window);
